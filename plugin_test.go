@@ -1,10 +1,13 @@
 package skeleton
 
 import (
-	"context"
+	"net/http/httptest"
 	"testing"
 
-	"github.com/nicolasbonnici/gorest/database"
+	"github.com/gofiber/fiber/v3"
+	"github.com/nicolasbonnici/gorest/databasetest"
+	gorestplugin "github.com/nicolasbonnici/gorest/plugin"
+	"github.com/nicolasbonnici/gorest/pluginloader"
 )
 
 func TestNewPlugin(t *testing.T) {
@@ -78,49 +81,59 @@ func TestPluginInitializeWithInvalidConfig(t *testing.T) {
 	}
 }
 
-func TestPluginHandler(t *testing.T) {
-	plugin := NewPlugin().(*SkeletonPlugin)
+func TestPluginInitializeRejectsWrongTypes(t *testing.T) {
+	p := NewPlugin().(*SkeletonPlugin)
 
-	handler := plugin.Handler()
-	if handler == nil {
-		t.Fatal("Handler returned nil")
+	if err := p.Initialize(map[string]any{"max_items": "fifty"}); err == nil {
+		t.Fatal("a string max_items must be rejected, not silently defaulted")
 	}
 }
-
-type mockDatabase struct{}
-
-func (m *mockDatabase) Connect(ctx context.Context, dsn string) error { return nil }
-func (m *mockDatabase) Close() error                                  { return nil }
-func (m *mockDatabase) Ping(ctx context.Context) error                { return nil }
-func (m *mockDatabase) Query(ctx context.Context, query string, args ...interface{}) (database.Rows, error) {
-	return nil, nil
-}
-func (m *mockDatabase) QueryRow(ctx context.Context, query string, args ...interface{}) database.Row {
-	return nil
-}
-func (m *mockDatabase) Exec(ctx context.Context, query string, args ...interface{}) (database.Result, error) {
-	return nil, nil
-}
-func (m *mockDatabase) Begin(ctx context.Context) (database.Tx, error) { return nil, nil }
-func (m *mockDatabase) Dialect() database.Dialect                      { return nil }
-func (m *mockDatabase) DriverName() string                             { return "mock" }
-func (m *mockDatabase) Introspector() database.SchemaIntrospector      { return nil }
 
 func TestPluginInitializeWithDatabase(t *testing.T) {
-	plugin := NewPlugin().(*SkeletonPlugin)
+	p := NewPlugin().(*SkeletonPlugin)
 
-	mockDB := &mockDatabase{}
-
-	config := map[string]interface{}{
-		"database": database.Database(mockDB),
-	}
-
-	err := plugin.Initialize(config)
-	if err != nil {
+	if err := p.Initialize(map[string]any{"database": &databasetest.Fake{}}); err != nil {
 		t.Fatalf("Initialize with database failed: %v", err)
 	}
-
-	if plugin.db == nil {
+	if p.db == nil {
 		t.Error("Expected database to be set")
+	}
+}
+
+// The loader refuses unguarded write routes from v0.8.0; mounting through it
+// in strict mode proves every mutation carries an RBAC guard.
+func TestWriteRoutesAreGuarded(t *testing.T) {
+	prev := pluginloader.StrictWriteGuards
+	pluginloader.StrictWriteGuards = true
+	t.Cleanup(func() { pluginloader.StrictWriteGuards = prev })
+
+	p := NewPlugin().(*SkeletonPlugin)
+	if err := p.Initialize(map[string]any{"database": &databasetest.Fake{}}); err != nil {
+		t.Fatal(err)
+	}
+	registry := gorestplugin.NewPluginRegistry()
+	registry.Register(p)
+	app := fiber.New()
+
+	if err := pluginloader.SetupPluginEndpoints(registry, app, app.Group("/v1")); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := app.Test(httptest.NewRequest(fiber.MethodPost, "/v1"+itemsPath, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != fiber.StatusUnauthorized {
+		t.Errorf("anonymous POST = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestManifest(t *testing.T) {
+	m := NewPlugin().(*SkeletonPlugin).Manifest()
+	if err := m.CheckCompatibility("v0.8.0"); err != nil {
+		t.Error(err)
+	}
+	if err := m.CheckCompatibility("v0.7.5"); err == nil {
+		t.Error("v0.7 core must be refused")
 	}
 }

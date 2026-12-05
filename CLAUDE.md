@@ -54,228 +54,69 @@ go test -v -race -tags=integration ./...
 
 ## Architecture & Plugin System
 
-### Plugin Interface Implementation
+This is the reference layout for every GoREST plugin from v0.8:
 
-The skeleton implements the core GoREST plugin interface in `plugin.go`:
+```
+plugin.go          # SkeletonPlugin: Name, Initialize, Manifest, SetupEndpoints, interface assertions
+config.go          # Config with json tags, SetDefaults, Validate, chains()
+resources.go       # processor wiring and route mounting
+hooks.go           # create/update/delete/read hooks
+models.go dtos.go converters.go
+migrations/        # Go migration source (migrations.GetMigrations)
+*_test.go
+```
+
+### Contract
+
+`plugin.Plugin` is only `Name()` + `Initialize()`. The skeleton also implements
+`EndpointSetup`, `ManifestProvider` and `MigrationProvider`, each asserted in
+`plugin.go` so a signature drift fails the build:
 
 ```go
-type Plugin interface {
-    Name() string                                    // Returns "skeleton"
-    Initialize(config map[string]interface{}) error  // Setup and validation
-    Handler() fiber.Handler                          // Middleware (if needed)
-    SetupEndpoints(app *fiber.App) error            // Register HTTP routes
-}
+var _ plugin.EndpointSetup = (*SkeletonPlugin)(nil)
 ```
 
-### Automatic Config Injection
+It implements no `Handler()`: `plugin.Middleware` is optional and only for
+plugins with a real global handler. A plugin holding buffers or goroutines
+implements `plugin.Closer`.
 
-The plugin automatically receives these values from GoREST core:
-- `database` - Database connection (database.Database)
-- `enabled` - Enable/disable plugin (bool)
-- Plugin-specific config from `gorest.yaml` under `plugins[].config`
+### Configuration
 
-### Plugin Structure
+`Initialize` calls `plugin.DecodeConfig[Config](raw)`, which runs
+`SetDefaults`, decodes the plugin's YAML block and the host-injected keys
+(`pagination_limit`, `max_pagination_limit`, ...) through `json` tags, fails on
+a value of the wrong type, and runs `Validate`. The returned `plugin.Env`
+carries `DB`, `AppConfig`, `Deps`, `Version` and `AuthMiddleware()`.
 
-```
-skeleton/
-├── plugin.go              # Plugin interface implementation
-├── config.go              # Configuration with validation
-├── models.go              # Data models (database structs)
-├── dtos.go                # Request/Response structs
-├── handlers.go            # HTTP request handlers
-├── repository.go          # Database operations layer
-├── *_test.go              # Unit tests
-├── migrations/            # Database migrations
-└── examples/basic/        # Usage example
-```
+### Routes and RBAC
 
-## Key Components
+Reads mount behind `rbac.ReadChain`, mutations behind `rbac.WriteChain`, both
+through `router.Mount`. The manifest lists the write routes. The core loader
+reports any write route without a guard, and refuses to boot from v0.8.0;
+`TestWriteRoutesAreGuarded` runs the loader in strict mode to prove it.
 
-### Configuration (config.go)
+| Method | Path | Chain |
+|--------|------|-------|
+| GET | `/api/skeleton`, `/api/skeleton/:id` | read |
+| POST | `/api/skeleton` | write |
+| PUT, DELETE | `/api/skeleton/:id` | write |
 
-Defines plugin settings with validation:
+### Migrations
 
-```go
-type Config struct {
-    Enabled  bool  // Enable/disable plugin
-    MaxItems int   // Max items per request (1-1000)
-}
-```
-
-**Important**: Always call `config.Validate()` in `Initialize()` to catch invalid configuration early.
-
-### Repository Pattern (repository.go)
-
-Encapsulates all database operations:
-
-```go
-type Repository interface {
-    Create(ctx context.Context, item *models.SkeletonItem) error
-    GetByID(ctx context.Context, id string) (*models.SkeletonItem, error)
-    List(ctx context.Context, limit, offset int) ([]models.SkeletonItem, int, error)
-    Update(ctx context.Context, id string, item *models.SkeletonItem) error
-    Delete(ctx context.Context, id string) error
-}
-```
-
-**Why Repository Pattern?**
-- Separates business logic from database operations
-- Makes testing easier (can mock repository)
-- Consistent interface across different storage backends
-- Simplifies handler code
-
-### Handler Layer (handlers.go)
-
-Handles HTTP requests and responses:
-
-```go
-type Handler struct {
-    repo   Repository
-    config *Config
-}
-```
-
-**Handler Responsibilities**:
-1. Parse and validate request bodies (DTOs)
-2. Convert DTOs to models
-3. Call repository methods
-4. Return standardized responses
-
-### Models vs DTOs
-
-**Models** (`models.go`): Database representations with `db` tags
-```go
-type SkeletonItem struct {
-    Id          string     `json:"id" db:"id"`
-    Name        string     `json:"name" db:"name"`
-    Description string     `json:"description" db:"description"`
-    CreatedAt   time.Time  `json:"created_at" db:"created_at"`
-}
-```
-
-**DTOs** (`dtos.go`): Request/Response formats
-```go
-type CreateSkeletonItemRequest struct {
-    Name        string  `json:"name" validate:"required,min=1,max=255"`
-    Description string  `json:"description"`
-}
-```
-
-**Key Difference**: DTOs exclude system-managed fields (id, created_at, updated_at) and include validation tags.
-
-## Database Migrations
-
-Located in `migrations/` directory with format: `YYYYMMDDHHMMSSMMM_description.sql`
-
-```sql
--- migrations/001_create_skeleton_items.sql
-CREATE TABLE skeleton_items (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name VARCHAR(255) NOT NULL,
-    description TEXT,
-    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMP
-);
-```
-
-**Migration Best Practices**:
-- Use timestamps in filename for ordering
-- Include both UP and DOWN migrations
-- Test migrations on all supported databases (PostgreSQL, MySQL, SQLite)
-- Never modify existing migrations (create new ones instead)
-
-## API Endpoints
-
-The skeleton registers these routes under `/api/skeleton`:
-
-```
-POST   /api/skeleton       - Create new item
-GET    /api/skeleton/:id   - Get item by ID
-GET    /api/skeleton       - List all items (paginated)
-PUT    /api/skeleton/:id   - Update item
-DELETE /api/skeleton/:id   - Delete item
-```
-
-### Request/Response Examples
-
-**Create Item**:
-```json
-POST /api/skeleton
-{
-  "name": "Example Item",
-  "description": "This is an example"
-}
-
-Response (201):
-{
-  "id": "uuid-here",
-  "name": "Example Item",
-  "description": "This is an example",
-  "created_at": "2025-01-01T00:00:00Z"
-}
-```
-
-**List Items** (with pagination):
-```json
-GET /api/skeleton?limit=10&offset=0
-
-Response (200):
-{
-  "items": [...],
-  "total": 42,
-  "limit": 10,
-  "offset": 0
-}
-```
+`migrations/migrations.go` builds a `migrations.MigrationSource` with one
+`migrations.DialectSQL` per step (PostgreSQL, MySQL, SQLite). Versions are
+`YYYYMMDDHHMMSSmmm`; never edit an applied migration, add a new one.
 
 ## Important Patterns
 
-### Error Handling
-
-Always return consistent error responses:
-
-```go
-if err != nil {
-    return c.Status(500).JSON(fiber.Map{
-        "error": "Failed to create item",
-        "details": err.Error(),
-    })
-}
-```
-
-### Validation
-
-Use validator tags in DTOs and validate before processing:
-
-```go
-if err := req.Validate(); err != nil {
-    return c.Status(400).JSON(fiber.Map{
-        "error": "Validation failed",
-        "details": err.Error(),
-    })
-}
-```
-
-### Logging
-
-Use structured logging throughout:
-
-```go
-logger.Log.Info("Creating skeleton item", "name", req.Name)
-logger.Log.Error("Failed to create item", "error", err, "name", req.Name)
-```
-
-### Context Propagation
-
-Always pass context down the call chain for proper timeout/cancellation handling:
-
-```go
-func (h *Handler) Create(c *fiber.Ctx) error {
-    ctx := c.Context()
-    // Pass ctx to repository methods
-    err := h.repo.Create(ctx, item)
-}
-```
+- **Errors**: return `fiber.NewError(fiber.StatusBadRequest, "fixed message")`
+  or `response.SendError`. Never put `err.Error()` in a response: a driver
+  message names the table and column. `SendError` replaces any 5xx message
+  with the status text.
+- **SQL**: never raw SQL; build with `query.New(db.Dialect())`.
+- **Tests**: use `databasetest.Fake` for a database value, and `-race` (the
+  Makefile already does).
+- **Logging**: `logger.Log.Info("msg", "key", value)`.
 
 ## Customizing This Template
 

@@ -19,14 +19,14 @@ func NewItemHooks() *ItemHooks {
 func (h *ItemHooks) CreateHook(c fiber.Ctx, dto ItemCreateDTO, model *Item) error {
 	name := strings.TrimSpace(dto.Name)
 	if name == "" {
-		return fiber.NewError(400, "name is required")
+		return fiber.NewError(fiber.StatusBadRequest, "name is required")
 	}
 	if len(name) > 255 {
-		return fiber.NewError(400, "name exceeds maximum length of 255 characters")
+		return fiber.NewError(fiber.StatusBadRequest, "name exceeds maximum length of 255 characters")
 	}
 
 	if len(dto.Description) > 1000 {
-		return fiber.NewError(400, "description exceeds maximum length of 1000 characters")
+		return fiber.NewError(fiber.StatusBadRequest, "description exceeds maximum length of 1000 characters")
 	}
 
 	model.Name = name
@@ -44,22 +44,22 @@ func (h *ItemHooks) CreateHook(c fiber.Ctx, dto ItemCreateDTO, model *Item) erro
 
 func (h *ItemHooks) UpdateHook(c fiber.Ctx, dto ItemUpdateDTO, model *Item) error {
 	if dto.Name == nil && dto.Description == nil && dto.Active == nil {
-		return fiber.NewError(400, "at least one field must be provided")
+		return fiber.NewError(fiber.StatusBadRequest, "at least one field must be provided")
 	}
 
 	if dto.Name != nil {
 		name := strings.TrimSpace(*dto.Name)
 		if name == "" {
-			return fiber.NewError(400, "name cannot be empty")
+			return fiber.NewError(fiber.StatusBadRequest, "name cannot be empty")
 		}
 		if len(name) > 255 {
-			return fiber.NewError(400, "name exceeds maximum length of 255 characters")
+			return fiber.NewError(fiber.StatusBadRequest, "name exceeds maximum length of 255 characters")
 		}
 		model.Name = name
 	}
 
 	if dto.Description != nil && len(*dto.Description) > 1000 {
-		return fiber.NewError(400, "description exceeds maximum length of 1000 characters")
+		return fiber.NewError(fiber.StatusBadRequest, "description exceeds maximum length of 1000 characters")
 	}
 
 	return nil

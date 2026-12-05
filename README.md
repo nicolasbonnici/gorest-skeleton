@@ -302,9 +302,9 @@ func NewPlugin() plugin.Plugin {
 }
 
 func (p *SkeletonPlugin) Name() string
-func (p *SkeletonPlugin) Initialize(config map[string]interface{}) error
-func (p *SkeletonPlugin) Handler() fiber.Handler
-func (p *SkeletonPlugin) SetupEndpoints(app *fiber.App) error
+func (p *SkeletonPlugin) Initialize(raw map[string]any) error // plugin.DecodeConfig[Config]
+func (p *SkeletonPlugin) Manifest() plugin.Manifest
+func (p *SkeletonPlugin) SetupEndpoints(router fiber.Router) error // rbac.WriteChain on mutations
 ```
 
 ### 2. Repository Pattern

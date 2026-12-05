@@ -5,13 +5,17 @@ import (
 	"github.com/nicolasbonnici/gorest/crud"
 	"github.com/nicolasbonnici/gorest/database"
 	"github.com/nicolasbonnici/gorest/processor"
+	"github.com/nicolasbonnici/gorest/rbac"
+	"github.com/nicolasbonnici/gorest/router"
 )
 
 type ItemResource struct {
 	processor processor.Processor[Item, ItemCreateDTO, ItemUpdateDTO, ItemResponseDTO]
 }
 
-func RegisterItemRoutes(app *fiber.App, db database.Database, config *Config) {
+const itemsPath = "/api/skeleton"
+
+func RegisterItemRoutes(r fiber.Router, db database.Database, config *Config) {
 	itemCRUD := crud.New[Item](db)
 	hooks := NewItemHooks()
 	converter := &ItemConverter{}
@@ -30,8 +34,8 @@ func RegisterItemRoutes(app *fiber.App, db database.Database, config *Config) {
 		DB:                 db,
 		CRUD:               itemCRUD,
 		Converter:          converter,
-		PaginationLimit:    20,
-		PaginationMaxLimit: config.MaxItems,
+		PaginationLimit:    config.PaginationLimit,
+		PaginationMaxLimit: min(config.MaxPaginationLimit, config.MaxItems),
 		FieldMap:           fieldMapping,
 		AllowedFields:      []string{"id", "name", "description", "user_id", "active", "created_at", "updated_at"},
 	}).
@@ -45,11 +49,14 @@ func RegisterItemRoutes(app *fiber.App, db database.Database, config *Config) {
 		processor: proc,
 	}
 
-	app.Post("/api/skeleton", res.Create)
-	app.Get("/api/skeleton/:id", res.GetByID)
-	app.Get("/api/skeleton", res.GetAll)
-	app.Put("/api/skeleton/:id", res.Update)
-	app.Delete("/api/skeleton/:id", res.Delete)
+	read := rbac.ReadChain(config.chains())
+	write := rbac.WriteChain(db, config.chains())
+
+	router.Mount(r.Get, itemsPath, read, res.GetAll)
+	router.Mount(r.Get, itemsPath+"/:id", read, res.GetByID)
+	router.Mount(r.Post, itemsPath, write, res.Create)
+	router.Mount(r.Put, itemsPath+"/:id", write, res.Update)
+	router.Mount(r.Delete, itemsPath+"/:id", write, res.Delete)
 }
 
 func (r *ItemResource) Create(c fiber.Ctx) error {
